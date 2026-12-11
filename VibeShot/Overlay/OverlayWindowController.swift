@@ -131,7 +131,7 @@ final class CaptureOverlayWindowController: NSWindowController {
             self?.commitText(text: text, destinationRect: destination)
         }
         overlayView.onTextCancelled = { [weak self] in
-            self?.overlayView.needsDisplay = true
+            self?.overlayView.setNeedsRedraw()
         }
         overlayView.onEditorAction = { [weak self] action in
             guard let self else { return }
@@ -205,7 +205,7 @@ final class CaptureOverlayWindowController: NSWindowController {
                 }
                 interactionMode = .textEditing
                 overlayView.crossDisplayHintVisible = false
-                overlayView.needsDisplay = true
+                overlayView.setNeedsRedraw()
                 return .body
             }
             let reducer = gestureReducer ?? AnnotationGestureReducer(canvasBounds: annotationStack.document.canvasBounds)
@@ -219,7 +219,7 @@ final class CaptureOverlayWindowController: NSWindowController {
             annotationStack.setTransient(next.transient)
             interactionMode = .annotation
             overlayView.crossDisplayHintVisible = false
-            overlayView.needsDisplay = true
+            overlayView.setNeedsRedraw()
             return .body
         }
 
@@ -234,7 +234,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         let hit = overlayView.selectionController.begin(at: point)
         interactionMode = .selection
         overlayView.crossDisplayHintVisible = false
-        overlayView.needsDisplay = true
+        overlayView.setNeedsRedraw()
         window?.invalidateCursorRects(for: overlayView)
         return hit
     }
@@ -262,7 +262,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         case nil:
             return
         }
-        overlayView.needsDisplay = true
+        overlayView.setNeedsRedraw()
         overlayView.needsLayout = true
         window?.invalidateCursorRects(for: overlayView)
     }
@@ -294,7 +294,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         interactionMode = nil
         selectionBeforeInteraction = nil
         overlayView.crossDisplayHintVisible = false
-        overlayView.needsDisplay = true
+        overlayView.setNeedsRedraw()
         overlayView.needsLayout = true
         overlayView.refreshToolbarState()
         window?.invalidateCursorRects(for: overlayView)
@@ -305,7 +305,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         let previous = selection
         overlayView.selectionController.selectAll()
         ensureAnnotationDocument()
-        overlayView.needsDisplay = true
+        overlayView.setNeedsRedraw()
         overlayView.needsLayout = true
         window?.invalidateCursorRects(for: overlayView)
         if let selection, selection != previous { onCompletedSelectionChange?(self, selection) }
@@ -316,7 +316,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         guard overlayView.selectionController.restoreSelection(rect) else { return false }
         releaseAnnotationDocument()
         ensureAnnotationDocument()
-        overlayView.needsDisplay = true
+        overlayView.setNeedsRedraw()
         overlayView.needsLayout = true
         overlayView.refreshToolbarState()
         return true
@@ -326,7 +326,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         releaseAnnotationDocument()
         overlayView.selectionController.clear()
         overlayView.crossDisplayHintVisible = false
-        overlayView.needsDisplay = true
+        overlayView.setNeedsRedraw()
         overlayView.needsLayout = true
         window?.invalidateCursorRects(for: overlayView)
     }
@@ -362,7 +362,7 @@ final class CaptureOverlayWindowController: NSWindowController {
     func undoAnnotation() -> Bool {
         let result = annotationStack?.undo() ?? false
         if result {
-            overlayView.needsDisplay = true
+            overlayView.setNeedsRedraw()
             overlayView.refreshToolbarState()
         }
         return result
@@ -372,7 +372,7 @@ final class CaptureOverlayWindowController: NSWindowController {
     func redoAnnotation() -> Bool {
         let result = annotationStack?.redo() ?? false
         if result {
-            overlayView.needsDisplay = true
+            overlayView.setNeedsRedraw()
             overlayView.refreshToolbarState()
         }
         return result
@@ -389,7 +389,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         gestureReducer = nil
         annotationStack?.clearTransient()
         interactionMode = nil
-        overlayView.needsDisplay = true
+        overlayView.setNeedsRedraw()
         overlayView.refreshToolbarState()
         return true
     }
@@ -446,7 +446,7 @@ final class CaptureOverlayWindowController: NSWindowController {
             style: textStyle
         )
         _ = annotationStack.add(.text(annotation))
-        overlayView.needsDisplay = true
+        overlayView.setNeedsRedraw()
         overlayView.refreshToolbarState()
     }
 

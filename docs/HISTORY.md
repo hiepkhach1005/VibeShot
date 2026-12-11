@@ -195,3 +195,25 @@ has not been identified; this change fixes independently verified lockout paths.
   inside its bottom-right corner, and the action strip moves left of the tool strip to avoid overlap.
 - Decision: overlay panels use `animationBehavior = .none`. This resolves the capture-start
   expansion noted on 2026-09-30.
+
+## 2026-12-11 — Selected format on Copy and working quality for every format
+
+- Finding: Copy always published PNG/TIFF regardless of Output Format, and quality was fixed at 100,
+  so changing either setting had no visible effect on a copied image.
+- Decision: Copy publishes the selected format first, plus a TIFF fallback decoded from that same
+  encoded data so the quality carries over. PNG is published only when selected, because apps that
+  find PNG prefer it over the chosen format.
+- Decision: Image Quality is selectable again and applies to all formats. This supersedes the
+  2026-09-30 fixed-100 decision. Image I/O ignores quality for PNG and BMP, so below 100% PNG rounds
+  channels (75-99%) or uses a palette (1-74%), and BMP uses 16, 8, or 4 bits per pixel.
+- Decision: 100% stays pixel-exact for PNG/BMP and is the default, including for pre-v4 settings.
+
+## 2026-12-11 — Faster first overlay and per-save file names
+
+- Finding: on a 6720x3780 display the first capture after launch took about 0.9 s from click to
+  visible overlay. About 0.7 s was the first draw, mostly the 45% dim blended over every pixel on the
+  CPU. The first redraw while dragging stalled similarly.
+- Decision: Core Animation composites the frozen image and dimming; the CPU draws only the selection
+  chrome and vectors. An isolated benchmark's first draw fell from about 500 ms to about 22 ms.
+- Fix: save names used the coordinator's creation time, so every file carried the app launch time.
+  The name now uses the time of each save.

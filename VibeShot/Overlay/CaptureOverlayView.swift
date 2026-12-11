@@ -175,14 +175,74 @@ final class TextEditingSession: NSObject, NSTextViewDelegate {
     }
 }
 
+/// The frozen screenshot and its dimming, composited by Core Animation on the GPU. Plain rectangles
+/// around the selection replace a full-display CPU blend on every redraw.
+@MainActor
+private final class OverlayBackdropView: NSView {
+    private let dimLayers = (0..<4).map { _ in CALayer() }
+
+    init(frame: NSRect, image: CGImage, dimAlpha: CGFloat) {
+        super.init(frame: frame)
+        // Assigning the layer before `wantsLayer` makes this a layer-hosting view, so AppKit leaves
+        // the sublayers alone.
+        let root = CALayer()
+        root.contents = image
+        root.contentsGravity = .resize
+        root.isOpaque = true
+        for dim in dimLayers {
+            dim.backgroundColor = CGColor(gray: 0, alpha: dimAlpha)
+            root.addSublayer(dim)
+        }
+        layer = root
+        wantsLayer = true
+        setAccessibilityElement(false)
+        update(brightRect: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Dims everything except `brightRect`, which must lie inside the bounds.
+    func update(brightRect: CGRect?) {
+        let bright = brightRect ?? CGRect(x: bounds.minX, y: bounds.minY, width: 0, height: 0)
+        let frames = [
+            CGRect(x: bounds.minX, y: bright.maxY, width: bounds.width, height: bounds.maxY - bright.maxY),
+            CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bright.minY - bounds.minY),
+            CGRect(x: bounds.minX, y: bright.minY, width: bright.minX - bounds.minX, height: bright.height),
+            CGRect(x: bright.maxX, y: bright.minY, width: bounds.maxX - bright.maxX, height: bright.height)
+        ]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true) // The dimming must track the pointer, not animate.
+        for (dim, frame) in zip(dimLayers, frames) { dim.frame = frame }
+        CATransaction.commit()
+    }
+}
+
+/// Transparent surface for the selection border, handles, badge, and annotation vectors.
+@MainActor
+private final class OverlayChromeView: NSView {
+    var onDraw: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) { onDraw?() }
+}
+
 @MainActor
 final class CaptureOverlayView: NSView {
     let descriptor: ScreenDescriptor
-    let sourceImage: NSImage
     let sourceCGImage: CGImage
     var selectionController: SelectionController {
         didSet {
-            needsDisplay = true
+            setNeedsRedraw()
             needsLayout = true
             window?.invalidateCursorRects(for: self)
         }
@@ -190,7 +250,7 @@ final class CaptureOverlayView: NSView {
 
     var annotationStack: AnnotationCommandStack? {
         didSet {
-            needsDisplay = true
+            setNeedsRedraw()
             needsLayout = true
             refreshToolbarState()
         }
@@ -201,7 +261,7 @@ final class CaptureOverlayView: NSView {
     private(set) var textStyle: TextStyle = .default
 
     var crossDisplayHintVisible = false {
-        didSet { needsDisplay = true }
+        didSet { setNeedsRedraw() }
     }
 
     var onMouseDown: ((CGPoint) -> Void)?
@@ -219,7 +279,8 @@ final class CaptureOverlayView: NSView {
     var onTextCommitted: ((String, CGRect) -> Void)?
     var onTextCancelled: (() -> Void)?
 
-    private let dimAlpha: CGFloat = 0.45
+    private let backdropView: OverlayBackdropView
+    private let chromeView: OverlayChromeView
     private let handleSize: CGFloat = 8
     private let toolbarLayoutEngine = ToolbarLayoutEngine(spacing: 10, edgeInset: 6)
     private let verticalToolbar: AnnotationToolbarView
@@ -237,16 +298,17 @@ final class CaptureOverlayView: NSView {
     ) {
         self.descriptor = descriptor
         self.sourceCGImage = sourceImage
-        self.sourceImage = NSImage(cgImage: sourceImage, size: frameRect.size)
         self.selectionController = selectionController
         self.annotationColor = initialColor
         self.annotationWidth = AnnotationStyle(color: initialColor, width: initialWidth).width
         self.textStyle = TextStyle(fontName: initialTextStyle.fontName, fontSize: initialTextStyle.fontSize, color: initialColor, alignment: initialTextStyle.alignment, lineSpacing: initialTextStyle.lineSpacing)
+        let contentFrame = NSRect(origin: .zero, size: frameRect.size)
+        self.backdropView = OverlayBackdropView(frame: contentFrame, image: sourceImage, dimAlpha: 0.45)
+        self.chromeView = OverlayChromeView(frame: contentFrame)
         self.verticalToolbar = AnnotationToolbarView(frame: .zero, orientation: .verticalTools)
         self.horizontalToolbar = AnnotationToolbarView(frame: .zero, orientation: .horizontalActions)
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.contentsGravity = .resize
         autoresizesSubviews = false
         setAccessibilityRole(.group)
         setAccessibilityLabel("VibeShot screenshot editor")
@@ -266,6 +328,9 @@ final class CaptureOverlayView: NSView {
         verticalToolbar.onUndo = { [weak self] in self?.onUndo?() }
         verticalToolbar.onRedo = { [weak self] in self?.onRedo?() }
         horizontalToolbar.onAction = { [weak self] action in self?.onEditorAction?(action) }
+        chromeView.onDraw = { [weak self] in self?.drawChrome() }
+        addSubview(backdropView)
+        addSubview(chromeView)
         addSubview(verticalToolbar)
         addSubview(horizontalToolbar)
         verticalToolbar.isHidden = true
@@ -291,6 +356,9 @@ final class CaptureOverlayView: NSView {
 
     override func layout() {
         super.layout()
+        backdropView.frame = bounds
+        chromeView.frame = bounds
+        backdropView.update(brightRect: brightRect)
         guard let selection = selectionController.selectionRect else {
             verticalToolbar.isHidden = true
             horizontalToolbar.isHidden = true
@@ -312,27 +380,26 @@ final class CaptureOverlayView: NSView {
         refreshToolbarState()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let selection = selectionController.selectionRect
-        let selectionPixels = selection.map { selectionController.geometry.imagePixelRect(for: DisplayLocalRect($0)) }
-        if let context = NSGraphicsContext.current?.cgContext {
-            AnnotationRenderer.draw(
-                source: sourceCGImage,
-                selection: selectionPixels,
-                document: annotationStack?.document,
-                in: context,
-                destination: bounds,
-                dimAlpha: dimAlpha
-            )
-        } else {
-            // Keep a deterministic fallback for a transiently unavailable graphics context.
-            sourceImage.draw(in: bounds, from: .zero, operation: .copy, fraction: 1)
-            NSColor.black.withAlphaComponent(dimAlpha).setFill()
-            NSBezierPath(rect: bounds).fill()
-        }
+    /// Refreshes the GPU-composited backdrop and redraws the selection and vectors above it.
+    func setNeedsRedraw() {
+        backdropView.update(brightRect: brightRect)
+        chromeView.needsDisplay = true
+    }
 
-        if let selection {
+    private var brightRect: CGRect? {
+        guard let selection = selectionController.selectionRect else { return nil }
+        return AnnotationRenderer.destinationRect(
+            for: selectionController.geometry.imagePixelRect(for: DisplayLocalRect(selection)),
+            imageSize: PixelSize(width: sourceCGImage.width, height: sourceCGImage.height),
+            in: bounds
+        )
+    }
+
+    private func drawChrome() {
+        if let selection = selectionController.selectionRect {
+            if let document = annotationStack?.document, let brightRect, let context = NSGraphicsContext.current?.cgContext {
+                AnnotationRenderer.drawVectors(document: document, in: context, destination: brightRect)
+            }
             drawSelectionBorder(selection)
             drawHandles(selection)
             drawPixelBadge(selection)
@@ -353,7 +420,7 @@ final class CaptureOverlayView: NSView {
             self.textStyle = TextStyle(fontName: self.textStyle.fontName, fontSize: self.textStyle.fontSize, color: color, alignment: self.textStyle.alignment, lineSpacing: self.textStyle.lineSpacing)
         }
         refreshToolbarState()
-        needsDisplay = true
+        setNeedsRedraw()
     }
 
     func setEditorActionsEnabled(_ enabled: Bool, busy: Bool = false) {
@@ -371,11 +438,11 @@ final class CaptureOverlayView: NSView {
             style: effectiveStyle,
             onCommit: { [weak self] text, frame in
                 self?.onTextCommitted?(text, frame)
-                self?.needsDisplay = true
+                self?.setNeedsRedraw()
             },
             onCancel: { [weak self] in
                 self?.onTextCancelled?()
-                self?.needsDisplay = true
+                self?.setNeedsRedraw()
             }
         )
     }

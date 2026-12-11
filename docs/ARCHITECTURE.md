@@ -98,17 +98,22 @@ committed order followed by transient content, and is shared by the overlay prev
 bitmap compositor to prevent export drift. Selection moves/resizes change the destination transform;
 they do not mutate stored vectors.
 
+The live overlay never composites the screenshot on the CPU. `OverlayBackdropView` hosts the frozen
+image and four dimming layers for Core Animation; `OverlayChromeView` draws only vectors, border,
+handles, and badge. Call `CaptureOverlayView.setNeedsRedraw()` after state changes.
+
 ## Menu and settings
 
 `StatusItemController` inspects the current mouse event: left mouse-up requests region capture; right
-mouse-up presents an `NSMenu`. Image quality is a static 100% label; Remember Last Region is a
+mouse-up presents an `NSMenu`. Image Quality is a submenu of percentages; Remember Last Region is a
 checkable option.
 
-`AppSettings` includes shortcut definitions, launch-at-login observation, output format, fixed quality,
+`AppSettings` includes shortcut definitions, launch-at-login observation, output format, image quality,
 save destination policy, last folder bookmark if sandboxing requires it, last color, and stroke width.
 Validate persisted values and fall back safely when decoding older settings.
 
-Settings schema v4 retains the legacy quality key but normalizes it to 100. Optional remembered regions
+Settings schema v4 stores image quality clamped to 1-100; payloads older than v4 start at 100.
+`ColorReducer` implements PNG/BMP quality because Image I/O ignores the quality property for both. Optional remembered regions
 contain only normalized display-local rectangles keyed by persistent CoreGraphics display UUID. The
 coordinator samples the pointer when it accepts a capture request; the consumer restores only that
 display's rectangle before showing panels. Selection completion writes geometry once, including
@@ -139,7 +144,7 @@ registration fails, reject modifier-only input, and surface conflicts without re
   and removes both key and mouse monitors. Explicit Save panel Cancel restores the editor.
 - Save uses retained `NSSavePanel.begin` completion and a cancellable detached immutable worker for
   composition, encoding, and atomic file I/O. Copy propagates task cancellation to its detached worker.
-  The clipboard writer prepares PNG/TIFF before clearing and replacing existing pasteboard items.
+  The clipboard writer prepares the selected format and TIFF before clearing and replacing existing pasteboard items.
   Session/job checks guard publication; cancellation checks guard the file commit boundary.
 - `CaptureStallWatchdog` arms only while an overlay session exists. A main-run-loop timer beats in
   common/default/event-tracking/modal modes; a background timer checks a locked generation using

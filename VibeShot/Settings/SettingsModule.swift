@@ -6,7 +6,8 @@ import ServiceManagement
 enum OutputFormat: String, Codable, CaseIterable, Sendable {
     case png, jpeg, heic, bmp
     var displayName: String { rawValue.uppercased() }
-    var supportsQuality: Bool { self == .jpeg || self == .heic }
+    /// PNG and BMP are lossless containers; below 100% quality they reduce colors instead.
+    var hasLossyCodec: Bool { self == .jpeg || self == .heic }
 }
 
 enum SaveDestination: String, Codable, CaseIterable, Sendable {
@@ -55,12 +56,12 @@ struct ShortcutDefinition: Codable, Equatable, Sendable {
 
 struct AppSettings: Codable, Equatable, Sendable {
     static let currentVersion = 4
-    static let fixedImageQuality = 100
+    static let defaultImageQuality = 100
     var version = currentVersion
     var regionShortcut = ShortcutDefinition.defaultRegion
     var fullScreenShortcut = ShortcutDefinition.disabledFullScreen
     var outputFormat = OutputFormat.png
-    var imageQuality = fixedImageQuality
+    var imageQuality = defaultImageQuality
     var saveDestination = SaveDestination.askEveryTime
     var recentFolderPath: String?
     var recentFolderBookmark: FolderBookmark?
@@ -85,7 +86,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         regionShortcut: ShortcutDefinition = .defaultRegion,
         fullScreenShortcut: ShortcutDefinition = .disabledFullScreen,
         outputFormat: OutputFormat = .png,
-        imageQuality: Int = fixedImageQuality,
+        imageQuality: Int = defaultImageQuality,
         saveDestination: SaveDestination = .askEveryTime,
         recentFolderPath: String? = nil,
         recentFolderBookmark: FolderBookmark? = nil,
@@ -114,7 +115,10 @@ struct AppSettings: Codable, Equatable, Sendable {
         regionShortcut = try values.decodeIfPresent(ShortcutDefinition.self, forKey: .regionShortcut) ?? .defaultRegion
         fullScreenShortcut = try values.decodeIfPresent(ShortcutDefinition.self, forKey: .fullScreenShortcut) ?? .disabledFullScreen
         outputFormat = try values.decodeIfPresent(OutputFormat.self, forKey: .outputFormat) ?? .png
-        imageQuality = try values.decodeIfPresent(Int.self, forKey: .imageQuality) ?? Self.fixedImageQuality
+        // Before v4 the stored value had no effect on PNG/BMP, and v4 always stored 100. Starting
+        // older payloads at 100 avoids silently making someone's exports lossy.
+        let storedQuality = try values.decodeIfPresent(Int.self, forKey: .imageQuality)
+        imageQuality = version >= 4 ? storedQuality ?? Self.defaultImageQuality : Self.defaultImageQuality
         saveDestination = try values.decodeIfPresent(SaveDestination.self, forKey: .saveDestination) ?? .askEveryTime
         recentFolderPath = try values.decodeIfPresent(String.self, forKey: .recentFolderPath)
         recentFolderBookmark = try values.decodeIfPresent(FolderBookmark.self, forKey: .recentFolderBookmark)
@@ -165,7 +169,7 @@ struct AppSettings: Codable, Equatable, Sendable {
 
     mutating func validate() {
         version = Self.currentVersion
-        imageQuality = Self.fixedImageQuality
+        imageQuality = min(max(imageQuality, 1), 100)
         rememberedRegions = rememberLastRegion ? rememberedRegions.filter { $0.value.isValid } : [:]
         if !regionShortcut.isValid { regionShortcut = .defaultRegion }
         if !fullScreenShortcut.isValid { fullScreenShortcut = .disabledFullScreen }

@@ -125,9 +125,19 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         return result
     }
     private func qualityMenuItem() -> NSMenuItem {
-        let result = item("Image Quality: 100%", nil)
-        result.toolTip = "PNG and BMP are lossless. JPEG at 100% still uses lossy compression."
-        return result
+        let settings = settingsStore.settings
+        let title = "Image Quality: \(settings.imageQuality)%"
+        let parent = item(title, nil); let submenu = NSMenu(title: title)
+        for quality in stride(from: 100, through: 10, by: -10) {
+            let child = item("\(quality)%", #selector(selectQuality(_:))); child.representedObject = quality
+            child.state = settings.imageQuality == quality ? .on : .off; submenu.addItem(child)
+        }
+        parent.toolTip = switch settings.outputFormat {
+        case .png: "PNG is lossless at 100%. Lower values use fewer colors for a smaller file."
+        case .bmp: "BMP is lossless at 100%. Lower values use fewer bits per pixel, so size drops in steps."
+        case .jpeg, .heic: "Lower values compress more for a smaller file."
+        }
+        parent.submenu = submenu; return parent
     }
     private func destinationMenuItem() -> NSMenuItem {
         let parent = item("Save Destination", nil); let submenu = NSMenu(title: "Save Destination")
@@ -145,6 +155,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func selectFormat(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let format = OutputFormat(rawValue: raw) else { return }
         do { try settingsStore.update { $0.outputFormat = format } } catch { present(error) }
+    }
+    @objc private func selectQuality(_ sender: NSMenuItem) {
+        guard let quality = sender.representedObject as? Int else { return }
+        do { try settingsStore.update { $0.imageQuality = quality } } catch { present(error) }
     }
     @objc private func toggleRememberLastRegion(_ sender: NSMenuItem) {
         do {

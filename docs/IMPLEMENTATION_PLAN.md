@@ -19,7 +19,7 @@ Exit: app launches as a status item, quits cleanly, and build/test commands are 
 
 - Implement `StatusItemController` with distinct left/right clicks.
 - Build the right-click menu and typed `SettingsStore`.
-- Add format behavior and a static quality 100 label; lossless formats ignore lossy encoder properties.
+- Add format behavior and selectable quality; PNG/BMP are lossless at 100% and reduce colors below it.
 - Implement Launch at Login through `SMAppService.mainApp`, reflecting denied/system state.
 - Add global shortcut registration, conflict/error reporting, and persisted defaults.
 

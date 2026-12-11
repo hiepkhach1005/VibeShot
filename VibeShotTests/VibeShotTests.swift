@@ -109,6 +109,11 @@ struct M1SettingsTests {
         #expect(settings.rememberedRegions["good"] != nil)
     }
 
+    @Test func currentPayloadKeepsStoredQuality() throws {
+        let settings = try JSONDecoder().decode(AppSettings.self, from: Data("{\"version\":4,\"imageQuality\":37}".utf8))
+        #expect(settings.imageQuality == 37)
+    }
+
     @Test func disablingRememberedRegionsClearsThemAtomically() throws {
         let backing = DataBackingSpy()
         let store = SettingsStore(backing: backing)
@@ -129,10 +134,10 @@ struct M1SettingsTests {
         #expect(settings.imageQuality == 100)
         #expect(settings.regionShortcut == .defaultRegion)
         #expect(settings.saveDestination == .askEveryTime)
-        #expect(OutputFormat.png.supportsQuality == false)
-        #expect(OutputFormat.bmp.supportsQuality == false)
-        #expect(OutputFormat.jpeg.supportsQuality)
-        #expect(OutputFormat.heic.supportsQuality)
+        #expect(OutputFormat.png.hasLossyCodec == false)
+        #expect(OutputFormat.bmp.hasLossyCodec == false)
+        #expect(OutputFormat.jpeg.hasLossyCodec)
+        #expect(OutputFormat.heic.hasLossyCodec)
     }
 
     @Test func persistsIntoFreshStore() throws {
@@ -143,13 +148,13 @@ struct M1SettingsTests {
         try first.update { $0.outputFormat = .jpeg; $0.imageQuality = 37; $0.recentFolderPath = "/tmp"; $0.saveDestination = .recentFolder }
         let second = SettingsStore(defaults: defaults)
         #expect(second.settings.outputFormat == .jpeg)
-        #expect(second.settings.imageQuality == 100)
+        #expect(second.settings.imageQuality == 37)
         #expect(second.settings.saveDestination == .recentFolder)
     }
 
-    @Test func qualityAlwaysNormalizesToFull() throws {
+    @Test func qualityClampsToValidRange() throws {
         let store = MemorySettingsStore()
-        try store.update { $0.imageQuality = 0 }; #expect(store.settings.imageQuality == 100)
+        try store.update { $0.imageQuality = 0 }; #expect(store.settings.imageQuality == 1)
         try store.update { $0.imageQuality = 101 }; #expect(store.settings.imageQuality == 100)
     }
 
@@ -240,13 +245,19 @@ struct M1InteractionTests {
         #expect(errors == 1)
     }
 
-    @Test func imageQualityIsStaticForLosslessFormats() throws {
-        var value = AppSettings(); value.outputFormat = .bmp; value.imageQuality = 42
-        let controller = makeController(settings: MemorySettingsStore(value)); controller.rebuildMenu()
-        let quality = try #require(controller.menu.items.first { $0.title.hasPrefix("Image Quality") })
-        #expect(quality.title == "Image Quality: 100%")
-        #expect(quality.view == nil)
-        #expect(quality.isEnabled)
+    @Test(arguments: OutputFormat.allCases)
+    func imageQualityMenuPersistsSelectionForEveryFormat(format: OutputFormat) throws {
+        let settings = MemorySettingsStore(AppSettings(outputFormat: format))
+        let controller = makeController(settings: settings); controller.rebuildMenu()
+        let parent = try #require(controller.menu.items.first { $0.title.hasPrefix("Image Quality") })
+        #expect(parent.submenu?.item(withTitle: "100%")?.state == .on)
+        let choice = try #require(parent.submenu?.item(withTitle: "60%"))
+        NSApp.sendAction(choice.action!, to: choice.target, from: choice)
+        #expect(settings.settings.imageQuality == 60)
+        controller.rebuildMenu()
+        let rebuilt = try #require(controller.menu.item(withTitle: "Image Quality: 60%")?.submenu)
+        #expect(rebuilt.item(withTitle: "60%")?.state == .on)
+        #expect(rebuilt.item(withTitle: "100%")?.state == .off)
     }
 
     @Test func rememberRegionMenuReflectsPersistedToggleAndFailure() throws {

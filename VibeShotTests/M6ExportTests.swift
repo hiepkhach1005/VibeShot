@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 struct M6ExportTests {
     @MainActor @Test
-    func savePathsAlwaysPassFullQualityToEncoder() async throws {
+    func savePathsPassSelectedQualityToEncoder() async throws {
         let input = try retinaPatternInput()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -18,11 +18,11 @@ struct M6ExportTests {
         let coordinator = ExportCoordinator(encoder: encoder, savePanel: panel)
         #expect(try coordinator.save(input: input, saveAs: true).result == .succeeded)
         #expect(try await coordinator.saveAsync(input: input, saveAs: true, isCurrent: { true }).result == .succeeded)
-        let legacy = LegacyQualityStore()
-        let legacyCoordinator = ExportCoordinator(settingsStore: legacy, encoder: encoder, savePanel: panel)
-        #expect(try legacyCoordinator.save(input: input, saveAs: true).result == .succeeded)
-        #expect(try await legacyCoordinator.saveAsync(input: input, saveAs: true, isCurrent: { true }).result == .succeeded)
-        #expect(encoder.qualities == [100, 100, 100, 100])
+        let selected = SelectedQualityStore()
+        let selectedCoordinator = ExportCoordinator(settingsStore: selected, encoder: encoder, savePanel: panel)
+        #expect(try selectedCoordinator.save(input: input, saveAs: true).result == .succeeded)
+        #expect(try await selectedCoordinator.saveAsync(input: input, saveAs: true, isCurrent: { true }).result == .succeeded)
+        #expect(encoder.qualities == [100, 100, 37, 37])
     }
     @MainActor @Test
     func committedRetinaRectangleSurvivesPNGAndTIFFAndAsyncSave() async throws {
@@ -44,7 +44,7 @@ struct M6ExportTests {
         let url = folder.appendingPathComponent("rectangle.png")
         let coordinator = ExportCoordinator(savePanel: ExportURLPanel(url: url))
         #expect(try await coordinator.saveAsync(input: input, saveAs: true, isCurrent: { true }).result == .succeeded)
-        for data in [representations.png, representations.tiff, try Data(contentsOf: url)] {
+        for data in [representations.imageData, representations.tiff, try Data(contentsOf: url)] {
             let imageSource = try #require(CGImageSourceCreateWithData(data as CFData, nil))
             let decoded = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
             #expect(decoded.width == 200 && decoded.height == 200)
@@ -114,12 +114,14 @@ struct M6ExportTests {
     }
 
     @Test
-    func encoderPolicyOnlyAddsLossyQualityAndUsesUTIs() throws {
+    func encoderPolicyMapsQualityPerFormatAndUsesUTIs() throws {
         let png = try ImageEncoderPolicy(format: .png, quality: 1)
         let jpeg = try ImageEncoderPolicy(format: .jpeg, quality: 37)
         #expect(png.typeIdentifier == UTType.png.identifier)
         #expect(png.destinationProperties.isEmpty)
-        #expect(!png.appliesQuality)
+        #expect(png.colorReduction == .palette(8))
+        #expect(try ImageEncoderPolicy(format: .png).colorReduction == nil)
+        #expect(jpeg.colorReduction == nil)
         #expect(jpeg.destinationProperties[kCGImageDestinationLossyCompressionQuality] as? Double == 0.37)
         #expect(jpeg.flattensAlpha)
         #expect(throws: ExportError.self) { try ImageEncoderPolicy(format: .heic, quality: 101) }
@@ -152,6 +154,132 @@ struct M6ExportTests {
         #expect(future.saveDestination == SaveDestination.recentFolder)
     }
 
+    /// Runs the real encoders through the same entry points as the toolbar, for every format.
+    @MainActor @Test(arguments: OutputFormat.allCases)
+    func saveAndCopyProduceSelectedFormatAtEveryQuality(format: OutputFormat) async throws {
+        let source = try photoLikeImage()
+        let descriptor = ScreenDescriptor(id: DisplayID(1), frame: GlobalScreenRect(CGRect(x: 0, y: 0, width: 301, height: 200)), pointPixelScale: 1, pixelSize: PixelSize(width: 301, height: 200))
+        let input = try ExportInput(sourceImage: source, descriptor: descriptor, selection: DisplayLocalRect(CGRect(x: 0, y: 0, width: 301, height: 200)))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let original = try rgba(source)
+
+        var sizes: [Int] = [], errors: [Double] = []
+        for quality in [100, 90, 80, 70, 50, 30, 10, 1] {
+            let store = SelectedQualityStore(AppSettings(outputFormat: format, imageQuality: quality, saveDestination: .recentFolder, recentFolderPath: folder.path))
+            let coordinator = ExportCoordinator(settingsStore: store, clipboard: ClipboardWriter(pasteboard: PasteboardAdapter(pasteboard: board)))
+
+            let saved = try await coordinator.saveAsync(input: input, saveAs: false, isCurrent: { true })
+            let url = try #require(saved.url)
+            #expect(url.pathExtension == format.rawValue)
+            let data = try Data(contentsOf: url)
+            let decoded = try decode(data, expecting: ImageEncoderPolicy(format: format).typeIdentifier)
+            #expect(decoded.width == 301 && decoded.height == 200)
+            sizes.append(data.count)
+            let pixels = try rgba(decoded)
+            errors.append(meanError(original, pixels))
+
+            #expect(try coordinator.publishCopy(await coordinator.prepareCopy(input: input)) == .succeeded)
+            let item = try #require(board.pasteboardItems?.first)
+            let type = NSPasteboard.PasteboardType(try ImageEncoderPolicy(format: format).typeIdentifier)
+            #expect(item.types.first == type)
+            _ = try decode(try #require(item.data(forType: type)), expecting: type.rawValue)
+            // Apps that read only TIFF must still paste the selected quality.
+            let tiff = try decode(try #require(item.data(forType: .tiff)), expecting: UTType.tiff.identifier)
+            #expect(meanError(pixels, try rgba(tiff)) < 0.5)
+        }
+        #expect(zip(sizes, sizes.dropFirst()).allSatisfy { $0 >= $1 })
+        #expect(zip(errors, errors.dropFirst()).allSatisfy { $0 <= $1 + 0.05 })
+        #expect(sizes[4] < sizes[0] / 2)
+        if !format.hasLossyCodec { #expect(errors[0] == 0) }
+        #expect(errors[4] < 8)
+    }
+
+    /// One coordinator lives for the whole app session, so the name must not come from launch time.
+    @MainActor @Test func savedFileNameUsesTheTimeOfEachSave() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var time = Date(timeIntervalSince1970: 1_000_000)
+        let store = SelectedQualityStore(AppSettings(saveDestination: .recentFolder, recentFolderPath: folder.path))
+        let coordinator = ExportCoordinator(settingsStore: store, now: { time })
+        let input = try retinaPatternInput()
+        for _ in 0..<2 {
+            let expected = CollisionSafeFileName(date: time).baseName + ".png"
+            #expect(try await coordinator.saveAsync(input: input, saveAs: false, isCurrent: { true }).url?.lastPathComponent == expected)
+            time += 90
+        }
+        #expect(try coordinator.save(input: input).url?.lastPathComponent == CollisionSafeFileName(date: time).baseName + ".png")
+    }
+
+    /// The live overlay is layer-composited; it must still look like the shared bitmap renderer.
+    @MainActor @Test func overlayLayersMatchBitmapRenderer() throws {
+        let source = try photoLikeImage()
+        let size = CGSize(width: 301, height: 200)
+        let descriptor = ScreenDescriptor(id: DisplayID(1), frame: GlobalScreenRect(CGRect(origin: .zero, size: size)), pointPixelScale: 1, pixelSize: PixelSize(width: 301, height: 200))
+        let controller = CaptureOverlayWindowController(sessionID: UUID(), snapshot: DisplaySnapshot(descriptor: descriptor, image: source))
+        defer { controller.closeOverlay() }
+        let view = controller.overlayView
+        for selection in [nil, CGRect(x: 100, y: 60, width: 120, height: 80)] {
+            if let selection { #expect(controller.restoreSelection(DisplayLocalRect(selection))) }
+            view.layoutSubtreeIfNeeded()
+            // Compare only the backdrop; the border, badge, and toolbars are drawn above it.
+            let context = try #require(CGContext(data: nil, width: 301, height: 200, bitsPerComponent: 8, bytesPerRow: 301 * 4, space: OpaquePixels.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            try #require(view.subviews.first?.layer).render(in: context)
+            let actual = try rgba(#require(context.makeImage()))
+            let pixels = selection.map { view.selectionController.geometry.imagePixelRect(for: DisplayLocalRect($0)) }
+            let expected = try rgba(#require(AnnotationRenderer.render(source: source, selection: pixels)))
+            #expect(meanError(actual, expected) < 0.5)
+        }
+        #expect(view.hitTest(CGPoint(x: 5, y: 195)) === view)
+    }
+
+    @Test func colorReductionKeepsFewColorImagesNearlyExact() throws {
+        let source = try #require(syntheticImage(width: 33, height: 7))
+        for format in [OutputFormat.png, .bmp] {
+            let data = try ImageIOEncoder().encode(source, format: format, quality: 10)
+            let decoded = try decode(data, expecting: ImageEncoderPolicy(format: format).typeIdentifier)
+            #expect(meanError(try rgba(source), try rgba(decoded)) <= 1)
+        }
+    }
+
+    private func decode(_ data: Data, expecting type: String) throws -> CGImage {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        #expect(CGImageSourceGetType(source) as String? == type)
+        return try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    }
+
+    private func rgba(_ image: CGImage) throws -> [UInt8] { try OpaquePixels(image).bytes }
+
+    private func meanError(_ lhs: [UInt8], _ rhs: [UInt8]) -> Double {
+        var total = 0
+        for index in lhs.indices where index % 4 != 3 { total += abs(Int(lhs[index]) - Int(rhs[index])) }
+        return Double(total) / Double(lhs.count / 4 * 3)
+    }
+
+    /// Generated gradient with noise plus flat blocks, so both photo and interface content is covered.
+    private func photoLikeImage() throws -> CGImage {
+        let width = 301, height = 200 // Odd width exercises BMP row padding.
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        var seed: UInt32 = 7
+        for y in 0..<height {
+            for x in 0..<width {
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                let noise = Int(seed >> 28), offset = (y * width + x) * 4
+                let flat = x > 200
+                bytes[offset] = UInt8(flat ? (y / 20 % 2) * 255 : x + noise)
+                bytes[offset + 1] = UInt8(flat ? 200 : y + noise)
+                bytes[offset + 2] = UInt8(flat ? 40 : (x + y) / 3 + noise)
+            }
+        }
+        var pixels = try OpaquePixels(#require(syntheticImage(width: width, height: height)))
+        pixels.bytes = bytes
+        return try pixels.makeImage()
+    }
+
     @MainActor
     @Test
     func clipboardPreparesBothRepresentationsBeforeCommitAndRollsBackPartialFailure() throws {
@@ -159,22 +287,22 @@ struct M6ExportTests {
         let pasteboard = PasteboardTransactionSpy()
         let writer = ClipboardWriter(pasteboard: pasteboard)
 
-        let prepared = try writer.prepareRepresentations(image: image)
-        #expect(!prepared.png.isEmpty)
+        let prepared = try writer.prepareRepresentations(image: image, policy: ImageEncoderPolicy(format: .png))
+        #expect(!prepared.imageData.isEmpty)
         #expect(!prepared.tiff.isEmpty)
         #expect(pasteboard.writeCalls == 0)
         #expect(pasteboard.visiblePNG == nil)
         #expect(pasteboard.visibleTIFF == nil)
 
         pasteboard.failCommit = true
-        #expect(throws: ExportError.self) { try writer.copy(image: image) }
+        #expect(throws: ExportError.self) { try writer.copy(image: image, policy: ImageEncoderPolicy(format: .png)) }
         #expect(pasteboard.writeCalls == 1)
         #expect(pasteboard.visiblePNG == nil)
         #expect(pasteboard.visibleTIFF == nil)
         #expect(pasteboard.clearCalls == 2)
 
         pasteboard.failCommit = false
-        try writer.copy(image: image)
+        try writer.copy(image: image, policy: ImageEncoderPolicy(format: .png))
         #expect(pasteboard.writeCalls == 2)
         #expect(pasteboard.visiblePNG != nil)
         #expect(pasteboard.visibleTIFF != nil)
@@ -184,8 +312,8 @@ struct M6ExportTests {
     func successiveCopiesReplaceThePreviousPasteboardItem() throws {
         let pasteboard = PasteboardTransactionSpy()
         let writer = ClipboardWriter(pasteboard: pasteboard)
-        try writer.publish(ClipboardRepresentations(png: Data([1]), tiff: Data([2])))
-        try writer.publish(ClipboardRepresentations(png: Data([3]), tiff: Data([4])))
+        try writer.publish(ClipboardRepresentations(format: .png, imageData: Data([1]), tiff: Data([2])))
+        try writer.publish(ClipboardRepresentations(format: .png, imageData: Data([3]), tiff: Data([4])))
         #expect(pasteboard.items.count == 1)
         #expect(pasteboard.visiblePNG == Data([3]))
         #expect(pasteboard.visibleTIFF == Data([4]))
@@ -200,8 +328,8 @@ struct M6ExportTests {
         #expect(old.setData(Data([9]), forType: .png))
         #expect(board.writeObjects([old]))
         let writer = ClipboardWriter(pasteboard: PasteboardAdapter(pasteboard: board))
-        try writer.publish(ClipboardRepresentations(png: Data([1]), tiff: Data([2])))
-        try writer.publish(ClipboardRepresentations(png: Data([3]), tiff: Data([4])))
+        try writer.publish(ClipboardRepresentations(format: .png, imageData: Data([1]), tiff: Data([2])))
+        try writer.publish(ClipboardRepresentations(format: .png, imageData: Data([3]), tiff: Data([4])))
         #expect(board.pasteboardItems?.count == 1)
         #expect(board.pasteboardItems?.first?.data(forType: .png) == Data([3]))
         #expect(board.pasteboardItems?.first?.data(forType: .tiff) == Data([4]))
@@ -296,8 +424,9 @@ private final class QualityRecordingEncoder: ImageEncoding, @unchecked Sendable 
     func encodeTIFF(_ image: CGImage) throws -> Data { Data([1]) }
 }
 
-private final class LegacyQualityStore: SettingsPersisting {
-    var settings = AppSettings(imageQuality: 37)
+private final class SelectedQualityStore: SettingsPersisting {
+    var settings: AppSettings
+    init(_ settings: AppSettings = AppSettings(imageQuality: 37)) { self.settings = settings }
     var loadError: SettingsStoreError?
     func update(_ mutation: (inout AppSettings) -> Void) throws { mutation(&settings) }
 }
@@ -306,11 +435,11 @@ private final class CopyPreparationGate: ClipboardRepresentationPreparing, @unch
     private let entered = DispatchSemaphore(value: 0)
     private let release = DispatchSemaphore(value: 0)
 
-    func prepareRepresentations(for input: ExportInput) throws -> ClipboardRepresentations {
+    func prepareRepresentations(for input: ExportInput, policy: ImageEncoderPolicy) throws -> ClipboardRepresentations {
         entered.signal()
         release.wait()
         try Task.checkCancellation()
-        return ClipboardRepresentations(png: Data([1]), tiff: Data([2]))
+        return ClipboardRepresentations(format: .png, imageData: Data([1]), tiff: Data([2]))
     }
 
     func waitUntilEntered() async {
@@ -331,7 +460,7 @@ private final class PasteboardTransactionSpy: PasteboardWriting {
     var writeCalls = 0
     var clearCalls = 0
     var items: [ClipboardRepresentations] = []
-    var visiblePNG: Data? { items.first?.png }
+    var visiblePNG: Data? { items.first?.imageData }
     var visibleTIFF: Data? { items.first?.tiff }
 
     func clearContents() {
@@ -351,7 +480,7 @@ private final class PasteboardTransactionSpy: PasteboardWriting {
         writeCalls += 1
         // Model a system/fake that exposes the first representation before reporting a failed
         // compatibility commit. ClipboardWriter must clear this partial state.
-        items.append(ClipboardRepresentations(png: representations.png, tiff: Data()))
+        items.append(ClipboardRepresentations(format: .png, imageData: representations.imageData, tiff: Data()))
         guard !failCommit else { return false }
         items[items.count - 1] = representations
         return true

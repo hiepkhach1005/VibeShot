@@ -15,7 +15,7 @@
   bounds, rectangle stroke bounds, selection move/resize transforms, and degenerate gesture rejection.
 - Annotation rendering: one transform/clip, committed-before-transient ordering, source dim/bright
   behavior, and preview/export renderer parity.
-- Settings validation and migration: shortcut parsing, fixed quality 100, format fallback, and version-1
+- Settings validation and migration: shortcut parsing, quality clamping, format fallback, and version-1
   payloads gaining remembered annotation color/width defaults.
 - Encoder policy: UTI/extension, lossless/lossy properties, alpha flattening, safe file names.
 - Capture coordinator state machine: invalid transitions, repeated triggers, cancellation, stale callback IDs.
@@ -27,7 +27,7 @@ tolerances; use full snapshots only when they remain stable across supported mac
 
 ### Integration tests
 
-- Clipboard contains readable PNG/image data after copy; PNG and compatibility representations
+- Clipboard contains the selected format first after copy; it and the TIFF fallback
   are prepared before publication, and a failed multi-representation commit leaves no partial
   VibeShot payload.
 - Each file format decodes and reports expected pixel dimensions.
@@ -47,7 +47,7 @@ Run before MVP release:
 | Shortcuts | default, customized, conflict, disabled, repeated key press |
 | Selection | every drag direction, tiny region, edges/corners, move, all handles, full-screen |
 | Tools | each color/width, zero-length drags, text commit/cancel, undo/redo sequence |
-| Output | repeated Copy yields the latest image, all formats at quality 100, overwrite/cancel, unwritable folder |
+| Output | repeated Copy yields the latest image, all formats at 100/90/50/10% quality, overwrite/cancel, unwritable folder |
 
 Remember Last Region checks: opt in/out and clear-on-disable; restore only on the pointer display;
 repeat after resolution/scale changes; verify create/move/resize/Command+A persistence, cancel retention,

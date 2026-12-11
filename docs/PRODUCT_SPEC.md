@@ -31,7 +31,7 @@ The menu contains:
 3. Shortcut settings for region capture and full-screen capture.
 4. Launch at Login toggle.
 5. Output Format: PNG, JPEG, HEIC, and BMP.
-6. Image Quality: a static 100% label. PNG/BMP remain lossless; JPEG/HEIC receive quality 100.
+6. Image Quality: 100% down to 10% in steps of 10, applied to every output format by Copy and Save.
 7. Remember Last Region: off by default; when enabled, restore the previous completed rectangle on
    the same display for region capture. Turning it off erases remembered rectangles.
 7. Save Destination: Ask Every Time or the most recently selected folder.
@@ -93,10 +93,12 @@ Annotation requirements:
 ## Export rules
 
 - Preserve native pixel density; never silently downscale a Retina capture.
-- PNG and BMP are lossless. JPEG and HEIC use quality 100.
+- JPEG and HEIC pass the selected quality to their codec. PNG and BMP are lossless at 100%; below that
+  they reduce colors (PNG) or bits per pixel (BMP), never pixel dimensions.
 - JPEG/BMP exports flatten transparency against a defined background color.
 - File names default to `VibeShot YYYY-MM-DD at HH.mm.ss` with a collision-safe suffix.
-- Copy replaces the clipboard with one current image item containing PNG and TIFF representations.
+- Copy replaces the clipboard with one current image item containing the selected
+  format plus a TIFF fallback at the same quality. The receiving app chooses which one it reads.
 - A success notification is optional; errors must be visible and actionable.
 
 Action lifecycle:

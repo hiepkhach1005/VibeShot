@@ -39,7 +39,7 @@ Flag a change when it:
 - Captures overlays, cursor, menu, or VibeShot itself.
 - Confuses points and pixels or assumes the primary display origin is `(0, 0)`.
 - Breaks negative display coordinates, mixed Retina scales, or display removal.
-- Applies lossy quality semantics to PNG/BMP.
+- Makes PNG/BMP lossy at 100% quality, or passes them a codec quality that Image I/O ignores.
 - Leaves global event monitors, panels, cursor state, or tasks alive after cancel/error.
 - Writes private image/text/path contents to logs or introduces implicit upload.
 - Couples annotation preview and export to different geometry/rendering behavior.

@@ -108,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 private struct SyntheticClipboardPreparer: ClipboardRepresentationPreparing {
     let fail: Bool
     let delay: Bool
-    func prepareRepresentations(for input: ExportInput) throws -> ClipboardRepresentations {
+    func prepareRepresentations(for input: ExportInput, policy: ImageEncoderPolicy) throws -> ClipboardRepresentations {
         if delay {
             for _ in 0..<100 {
                 try Task.checkCancellation()
@@ -116,7 +116,7 @@ private struct SyntheticClipboardPreparer: ClipboardRepresentationPreparing {
             }
         }
         if fail { throw ExportError.clipboardFailed("Synthetic test failure") }
-        return try NativeClipboardRepresentationPreparer().prepareRepresentations(for: input)
+        return try NativeClipboardRepresentationPreparer().prepareRepresentations(for: input, policy: policy)
     }
 }
 

@@ -1,11 +1,12 @@
 # Progress
 
-Last updated: 2026-09-30
+Last updated: 2026-12-11
 
 ## Current phase
 
 The quality/region/clipboard follow-up is implemented and under verification. Repeated Copy now
-replaces the stale first clipboard image; app exports use quality 100; Remember Last Region is an
+replaces the stale first clipboard image; Copy and Save both use the selected output format and the
+selected Image Quality, which works for PNG, JPEG, HEIC, and BMP; Remember Last Region is an
 opt-in, geometry-only setting. Capture-start animation remains a visual investigation.
 The restored display also receives initial keyboard focus; a focused synthetic regression covers it.
 An ad-hoc `VibeShotUI` test run built successfully but XCUITest stalled before launching the app while
@@ -28,7 +29,7 @@ are implemented and under verification.
 - Verified Debug build, 2/2 unit tests, Release build, and a manual smoke launch. The app registers as
   `com.vibeshot.VibeShot`, stays hidden with no windows, creates its status item, and quits cleanly.
 - Implemented distinct left/right status-item actions, a dynamic settings menu, versioned typed
-  settings validation/persistence, output format and fixed quality policy, save destination state,
+  settings validation/persistence, output format and quality policy, save destination state,
   Launch at Login status/actions, Carbon global shortcuts with atomic replacement, and the M1 capture
   command probe. Added focused fake-backed coverage for menu, coordinator, settings, login state, and
   shortcut behavior.
@@ -70,7 +71,7 @@ are implemented and under verification.
   synthetic controller coverage for rectangle, arrow, and text commit paths.
 - Implemented M6 immutable export inputs, DisplayGeometry native-pixel cropping, committed-only
   vector/text compositing in sRGB RGBA, Image I/O PNG/JPEG/HEIC/BMP policy, white alpha flattening
-  for JPEG/BMP, PNG plus TIFF clipboard data, collision-safe atomic saves, recent-folder/Save As
+  for JPEG/BMP, selected-format plus TIFF clipboard data, collision-safe atomic saves, recent-folder/Save As
   flows with versioned folder bookmarks, aspect-fit printing, retained share-picker delegates, and
   typed action outcomes with exporting/re-entry guards. Added table-driven export coverage and
   wired the Xcode test target membership.

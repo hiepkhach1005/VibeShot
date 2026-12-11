@@ -219,13 +219,13 @@ struct ImageEncoderPolicy: Equatable, Sendable {
     let format: OutputFormat
     let quality: Int
 
-    init(format: OutputFormat, quality: Int = 90) throws {
+    init(format: OutputFormat, quality: Int = AppSettings.defaultImageQuality) throws {
         guard (1...100).contains(quality) else { throw ExportError.invalidQuality(quality) }
         self.format = format
         self.quality = quality
     }
 
-    init(uncheckedFormat format: OutputFormat, quality: Int = 90) {
+    init(uncheckedFormat format: OutputFormat, quality: Int = AppSettings.defaultImageQuality) {
         self.format = format
         self.quality = min(max(quality, 1), 100)
     }
@@ -243,12 +243,14 @@ struct ImageEncoderPolicy: Equatable, Sendable {
     var utiIdentifier: String { typeIdentifier }
     var fileExtension: String { format.rawValue }
     var pathExtension: String { fileExtension }
-    var appliesQuality: Bool { format.supportsQuality }
-    var isLossy: Bool { format.supportsQuality }
+    /// Every format honors quality; PNG and BMP are the only ones that are pixel-exact at 100%.
+    var isLossy: Bool { format.hasLossyCodec || quality < 100 }
+    /// Set only for PNG/BMP below 100%, whose codecs have no quality setting of their own.
+    var colorReduction: ColorReduction? { format.hasLossyCodec ? nil : ColorReduction(quality: quality) }
     var flattensAlpha: Bool { format == .jpeg || format == .bmp }
 
     var destinationProperties: [CFString: Any] {
-        guard appliesQuality else { return [:] }
+        guard format.hasLossyCodec else { return [:] }
         return [kCGImageDestinationLossyCompressionQuality: Double(quality) / 100]
     }
 }
@@ -294,17 +296,12 @@ enum OpaqueImagePreparer {
 protocol ImageEncoding: Sendable {
     func encode(_ image: CGImage, policy: ImageEncoderPolicy) throws -> Data
     func encode(_ image: CGImage, format: OutputFormat, quality: Int) throws -> Data
-    func encodePNG(_ image: CGImage) throws -> Data
     func encodeTIFF(_ image: CGImage) throws -> Data
 }
 
 extension ImageEncoding {
     func encode(_ image: CGImage, policy: ImageEncoderPolicy) throws -> Data {
         try encode(image, format: policy.format, quality: policy.quality)
-    }
-
-    func encodePNG(_ image: CGImage) throws -> Data {
-        try encode(image, format: .png, quality: AppSettings.fixedImageQuality)
     }
 
     func encodeTIFF(_ image: CGImage) throws -> Data {
@@ -321,11 +318,28 @@ struct ImageIOEncoder: ImageEncoding, Sendable {
             throw ImageEncodingError.unsupportedFormat(policy.format)
         }
         let imageToEncode: CGImage
-        if policy.flattensAlpha {
+        if let reduction = policy.colorReduction {
+            let pixels = try OpaquePixels(image)
+            switch (policy.format, reduction) {
+            case (.bmp, .channelStep): return ReducedBMPWriter.encode(pixels)
+            case let (.bmp, .palette(colors)): return ReducedBMPWriter.encode(IndexedPixels(pixels, maxColors: colors))
+            case let (_, .channelStep(step)):
+                // Rounding can defeat PNG's filters on noisy content. When it does not pay off, the
+                // lossless encoding is both smaller and better.
+                let reduced = try write(pixels.roundingChannels(toMultipleOf: step).makeImage(), policy: policy)
+                let lossless = try write(image, policy: policy)
+                return reduced.count < lossless.count ? reduced : lossless
+            case let (_, .palette(colors)): imageToEncode = try IndexedPixels(pixels, maxColors: colors).makeImage()
+            }
+        } else if policy.flattensAlpha {
             imageToEncode = try OpaqueImagePreparer.whiteBackground(image)
         } else {
             imageToEncode = image
         }
+        return try write(imageToEncode, policy: policy)
+    }
+
+    private func write(_ image: CGImage, policy: ImageEncoderPolicy) throws -> Data {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             data,
@@ -335,7 +349,7 @@ struct ImageIOEncoder: ImageEncoding, Sendable {
         ) else {
             throw ImageEncodingError.destinationUnavailable(policy.typeIdentifier)
         }
-        CGImageDestinationAddImage(destination, imageToEncode, policy.destinationProperties as CFDictionary)
+        CGImageDestinationAddImage(destination, image, policy.destinationProperties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw ImageEncodingError.finalizeFailed }
         return data as Data
     }
@@ -348,10 +362,6 @@ struct ImageIOEncoder: ImageEncoding, Sendable {
         } catch {
             throw ImageEncodingError.destinationUnavailable(error.localizedDescription)
         }
-    }
-
-    func encodePNG(_ image: CGImage) throws -> Data {
-        try encode(image, policy: ImageEncoderPolicy(uncheckedFormat: .png))
     }
 
     func encodeTIFF(_ image: CGImage) throws -> Data {
@@ -378,17 +388,47 @@ typealias ImageFileEncoding = ImageEncoding
 /// blobs are committed together by `PasteboardAdapter`; this value also gives fakes a deterministic
 /// seam for modeling representation generation independently from pasteboard mutation.
 struct ClipboardRepresentations: Equatable, Sendable {
-    let png: Data
+    /// The selected output format, listed first on the pasteboard.
+    let format: OutputFormat
+    let imageData: Data
+    /// Compatibility fallback for apps that cannot read `format`. It shows the same pixels.
     let tiff: Data
 
-    var compatibility: Data { tiff }
-    var compatibilityData: Data { tiff }
+    var imageType: NSPasteboard.PasteboardType {
+        NSPasteboard.PasteboardType(ImageEncoderPolicy(uncheckedFormat: format).typeIdentifier)
+    }
+}
+
+extension ImageEncoding {
+    func clipboardRepresentations(of image: CGImage, policy: ImageEncoderPolicy) throws -> ClipboardRepresentations {
+        do {
+            let data = try encode(image, policy: policy)
+            try Task.checkCancellation()
+            // Receiving apps often prefer TIFF. Build it from the encoded result so the selected
+            // quality is what gets pasted, whichever representation the app reads.
+            let tiff = try encodeTIFF(policy.isLossy ? Self.decode(data) : image)
+            try Task.checkCancellation()
+            return ClipboardRepresentations(format: policy.format, imageData: data, tiff: tiff)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ExportError.clipboardFailed(error.localizedDescription)
+        }
+    }
+
+    private static func decode(_ data: Data) throws -> CGImage {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { throw ImageEncodingError.finalizeFailed }
+        // Expands palette images, which not every TIFF reader supports.
+        return try OpaqueImagePreparer.whiteBackground(image)
+    }
 }
 
 /// Native-pixel copy work is deliberately value-only. It can therefore run away from AppKit's
 /// main actor; only publication of the resulting immutable data is allowed to touch NSPasteboard.
 protocol ClipboardRepresentationPreparing: Sendable {
-    func prepareRepresentations(for input: ExportInput) throws -> ClipboardRepresentations
+    func prepareRepresentations(for input: ExportInput, policy: ImageEncoderPolicy) throws -> ClipboardRepresentations
 }
 
 struct NativeClipboardRepresentationPreparer: ClipboardRepresentationPreparing, Sendable {
@@ -398,21 +438,11 @@ struct NativeClipboardRepresentationPreparer: ClipboardRepresentationPreparing, 
         self.encoder = encoder
     }
 
-    func prepareRepresentations(for input: ExportInput) throws -> ClipboardRepresentations {
+    func prepareRepresentations(for input: ExportInput, policy: ImageEncoderPolicy) throws -> ClipboardRepresentations {
         try Task.checkCancellation()
         let image = try NativePixelCompositor.composite(input)
         try Task.checkCancellation()
-        do {
-            let png = try encoder.encodePNG(image)
-            try Task.checkCancellation()
-            let tiff = try encoder.encodeTIFF(image)
-            try Task.checkCancellation()
-            return ClipboardRepresentations(png: png, tiff: tiff)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw ExportError.clipboardFailed(error.localizedDescription)
-        }
+        return try encoder.clipboardRepresentations(of: image, policy: policy)
     }
 }
 
@@ -432,7 +462,7 @@ extension PasteboardWriting {
     /// adapter below overrides this with a one-item NSPasteboard `writeObjects` call.
     @discardableResult
     func writeRepresentations(_ representations: ClipboardRepresentations) -> Bool {
-        guard setData(representations.png, forType: .png) else {
+        guard setData(representations.imageData, forType: representations.imageType) else {
             clearContents()
             return false
         }
@@ -460,7 +490,7 @@ final class PasteboardAdapter: PasteboardWriting {
     @discardableResult
     func writeRepresentations(_ representations: ClipboardRepresentations) -> Bool {
         let item = NSPasteboardItem()
-        guard item.setData(representations.png, forType: .png),
+        guard item.setData(representations.imageData, forType: representations.imageType),
               item.setData(representations.tiff, forType: .tiff)
         else {
             pasteboard.clearContents()
@@ -470,7 +500,7 @@ final class PasteboardAdapter: PasteboardWriting {
         // NSPasteboard appends one item containing both representations. ClipboardWriter already
         // cleared older items. If AppKit reports a
         // failed commit, clear again so an implementation that exposed a partial item cannot
-        // leave VibeShot's PNG/TIFF pair in an indeterminate state. This may discard the previous
+        // leave VibeShot's image/TIFF pair in an indeterminate state. This may discard the previous
         // pasteboard owner because NSPasteboard has no rollback/transaction API; that limitation
         // is surfaced as a copy error rather than silently reporting success.
         let committed = pasteboard.writeObjects([item])
@@ -489,21 +519,14 @@ final class ClipboardWriter {
         self.encoder = encoder
     }
 
-    func prepareRepresentations(image: CGImage) throws -> ClipboardRepresentations {
-        do {
-            return ClipboardRepresentations(
-                png: try encoder.encodePNG(image),
-                tiff: try encoder.encodeTIFF(image)
-            )
-        } catch {
-            throw ExportError.clipboardFailed(error.localizedDescription)
-        }
+    func prepareRepresentations(image: CGImage, policy: ImageEncoderPolicy) throws -> ClipboardRepresentations {
+        try encoder.clipboardRepresentations(of: image, policy: policy)
     }
 
-    func copy(image: CGImage) throws {
+    func copy(image: CGImage, policy: ImageEncoderPolicy) throws {
         // Generate every representation before any pasteboard mutation. A compatibility encoding
-        // failure therefore cannot leave a newly written PNG behind.
-        let representations = try prepareRepresentations(image: image)
+        // failure therefore cannot leave a newly written image behind.
+        let representations = try prepareRepresentations(image: image, policy: policy)
         try publish(representations)
     }
 
@@ -831,7 +854,7 @@ final class ExportCoordinator {
     let bookmarkService: FolderBookmarkService
     let printService: PrintServicing
     let shareService: ShareServicing
-    let nameGenerator: CollisionSafeFileName
+    private let now: () -> Date
     let metrics: PrivacySafeMetrics
 
     init(
@@ -844,7 +867,7 @@ final class ExportCoordinator {
         bookmarkService: FolderBookmarkService = FolderBookmarkService(),
         printService: PrintServicing = AppKitPrintService(),
         shareService: ShareServicing = AppKitShareService(),
-        nameGenerator: CollisionSafeFileName = CollisionSafeFileName(),
+        now: @escaping () -> Date = { Date() },
         metrics: PrivacySafeMetrics = PrivacySafeMetrics()
     ) {
         self.settingsStore = settingsStore
@@ -856,8 +879,14 @@ final class ExportCoordinator {
         self.bookmarkService = bookmarkService
         self.printService = printService
         self.shareService = shareService
-        self.nameGenerator = nameGenerator
+        self.now = now
         self.metrics = metrics
+    }
+
+    /// The user's current format and quality, shared by Copy and Save.
+    private var outputPolicy: ImageEncoderPolicy {
+        let settings = settingsStore?.settings ?? AppSettings()
+        return ImageEncoderPolicy(uncheckedFormat: settings.outputFormat, quality: settings.imageQuality)
     }
 
     func composite(_ input: ExportInput) throws -> CGImage {
@@ -878,7 +907,7 @@ final class ExportCoordinator {
         do {
             let image = try composite(input)
             estimatedBytes = privacySafeEstimatedBytes(for: image)
-            try clipboard.copy(image: image)
+            try clipboard.copy(image: image, policy: outputPolicy)
             return .succeeded
         } catch let error as ExportError {
             throw error
@@ -887,14 +916,15 @@ final class ExportCoordinator {
         }
     }
 
-    /// Performs composition and PNG/TIFF encoding on a detached worker. `ExportInput` and the
+    /// Performs composition and selected-format/TIFF encoding on a detached worker. `ExportInput` and the
     /// returned representations are immutable transfer values; pasteboard publication remains on
     /// the main actor in `publishCopy`.
     func prepareCopy(input: ExportInput) async throws -> ClipboardRepresentations {
         let preparer = clipboardPreparer
+        let policy = outputPolicy
         let worker = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            return try preparer.prepareRepresentations(for: input)
+            return try preparer.prepareRepresentations(for: input, policy: policy)
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
@@ -902,25 +932,25 @@ final class ExportCoordinator {
     /// The session task owns cancellation. Once an atomic write begins it may finish even if the
     /// user cancels; a completed write is always success, never reported as a failed save.
     func saveAsync(input: ExportInput, saveAs: Bool, isCurrent: @MainActor () -> Bool) async throws -> (result: ExportActionResult, url: URL?) {
-        let format = settingsStore?.settings.outputFormat ?? .png
-        let quality = AppSettings.fixedImageQuality
+        let policy = outputPolicy
+        let format = policy.format
+        let generator = CollisionSafeFileName(date: now())
         let folder = try recentFolderURL()
         let chosen: URL?
         if saveAs || folder == nil {
-            chosen = try await savePanel.chooseURLAsync(defaultDirectory: folder, suggestedFileName: "\(nameGenerator.baseName).\(format.rawValue)", format: format)
+            chosen = try await savePanel.chooseURLAsync(defaultDirectory: folder, suggestedFileName: "\(generator.baseName).\(format.rawValue)", format: format)
             guard chosen != nil else { return (.cancelled, nil) }
         } else { chosen = nil }
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
         let encoder = encoder
         let writer = fileWriter
-        let generator = nameGenerator
         let explicitURL = chosen.map { ensureExtension($0, format: format) }
         let worker = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             let image = try NativePixelCompositor.composite(input)
             try Task.checkCancellation()
-            let data = try encoder.encode(image, format: format, quality: quality)
+            let data = try encoder.encode(image, policy: policy)
             try Task.checkCancellation()
             let directory = explicitURL?.deletingLastPathComponent() ?? folder!
             let access = directory.startAccessingSecurityScopedResource()
@@ -957,13 +987,13 @@ final class ExportCoordinator {
                 estimatedBytes: estimatedBytes
             )
         }
-        let format = settingsStore?.settings.outputFormat ?? .png
-        let quality = AppSettings.fixedImageQuality
+        let policy = outputPolicy
+        let format = policy.format
         let image: CGImage
         let data: Data
         do {
             image = try composite(input)
-            data = try encoder.encode(image, format: format, quality: quality)
+            data = try encoder.encode(image, policy: policy)
             estimatedBytes = data.count
         } catch let error as ImageEncodingError {
             if case let .unsupportedFormat(value) = error {
@@ -976,6 +1006,7 @@ final class ExportCoordinator {
             throw ExportError.encoderFailed(error.localizedDescription)
         }
 
+        let nameGenerator = CollisionSafeFileName(date: now())
         let folder = try recentFolderURL()
         let suggested = "\(nameGenerator.baseName).\(format.rawValue)"
         let url: URL

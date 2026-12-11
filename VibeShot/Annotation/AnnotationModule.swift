@@ -1098,9 +1098,23 @@ enum AnnotationRenderer {
         drawVectors(document: document, in: context, destination: destination)
     }
 
-    /// Draw the complete preview/export layer directly into an existing Core Graphics context.
-    /// Keeping this path direct avoids allocating a full-display intermediate image for every
-    /// drag sample in the overlay.
+    /// Maps an upper-left-origin pixel selection into a lower-left-origin destination. The overlay
+    /// and the bitmap renderer share it so the bright area and vectors land on the same pixels.
+    static func destinationRect(for selection: ImagePixelRect, imageSize: PixelSize, in destination: CGRect) -> CGRect? {
+        let clamped = selection.clamped(to: imageSize)
+        guard !clamped.isEmpty else { return nil }
+        let scaleX = destination.width / CGFloat(max(imageSize.width, 1))
+        let scaleY = destination.height / CGFloat(max(imageSize.height, 1))
+        return CGRect(
+            x: destination.minX + CGFloat(clamped.x) * scaleX,
+            y: destination.minY + CGFloat(imageSize.height - clamped.maxY) * scaleY,
+            width: CGFloat(clamped.width) * scaleX,
+            height: CGFloat(clamped.height) * scaleY
+        )
+    }
+
+    /// Draws the complete source/dim/selection/vector composition into a bitmap context. The live
+    /// overlay does not use it: dimming a 6K display on the CPU takes hundreds of milliseconds.
     static func draw(
         source: CGImage,
         selection: ImagePixelRect?,
@@ -1114,18 +1128,11 @@ enum AnnotationRenderer {
         context.draw(source, in: destination)
         context.setFillColor(NSColor.black.withAlphaComponent(min(max(dimAlpha, 0), 1)).cgColor)
         context.fill(destination)
-        guard let selection else { return }
-        let imageSize = PixelSize(width: source.width, height: source.height)
-        let clamped = selection.clamped(to: imageSize)
-        guard !clamped.isEmpty else { return }
-        let scaleX = destination.width / CGFloat(max(source.width, 1))
-        let scaleY = destination.height / CGFloat(max(source.height, 1))
-        let lowerLeftRect = CGRect(
-            x: destination.minX + CGFloat(clamped.x) * scaleX,
-            y: destination.minY + CGFloat(source.height - clamped.maxY) * scaleY,
-            width: CGFloat(clamped.width) * scaleX,
-            height: CGFloat(clamped.height) * scaleY
-        )
+        guard let selection, let lowerLeftRect = destinationRect(
+            for: selection,
+            imageSize: PixelSize(width: source.width, height: source.height),
+            in: destination
+        ) else { return }
         context.saveGState()
         context.clip(to: lowerLeftRect)
         context.draw(source, in: destination)
