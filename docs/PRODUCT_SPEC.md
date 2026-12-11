@@ -67,7 +67,9 @@ Annotation requirements:
 
 - Tools: select/move, freehand pen, line, arrow, rectangle, highlighter, and text.
 - Color palette plus remembered last color.
-- Stroke-width choices and remembered last width.
+- Stroke width from 1 to 40 pt: scroll to change it (also while drawing) or click to cycle presets.
+  The toolbar always shows the value, and the last width is remembered.
+- The pointer shows what a drag will do: resize on handles, hand on the selection, crosshair to draw.
 - Resize or move the selected capture boundary after initial selection.
 - Undo and redo annotation commands. Deleting a selected annotation is desirable after MVP.
 - Text editing commits on Enter or focus change; Escape cancels the entire capture, including uncommitted text.

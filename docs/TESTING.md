@@ -46,7 +46,7 @@ Run before MVP release:
 | Menu | left capture, right menu, rapid clicks, keyboard navigation, Quit |
 | Shortcuts | default, customized, conflict, disabled, repeated key press |
 | Selection | every drag direction, tiny region, edges/corners, move, all handles, full-screen |
-| Tools | each color/width, zero-length drags, text commit/cancel, undo/redo sequence |
+| Tools | pointer shape on handles/body/outside and during drags, wheel and trackpad width changes, each color/width, zero-length drags, text commit/cancel, undo/redo sequence |
 | Output | repeated Copy yields the latest image, all formats at 100/90/50/10% quality, overwrite/cancel, unwritable folder |
 
 Remember Last Region checks: opt in/out and clear-on-disable; restore only on the pointer display;

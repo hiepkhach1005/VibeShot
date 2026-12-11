@@ -131,7 +131,9 @@ final class AnnotationToolbarView: NSView {
             styleButton.symbolName = isText ? "textformat.size" : "lineweight"
             styleButton.hoverTitle = isText
                 ? "Text size: \(Int(selectedTextStyle.fontSize)) pt"
-                : "Stroke width: \(Int(width)) pt"
+                : "Stroke width: \(Int(width.rounded())) pt"
+            styleButton.valueText = "\(Int((isText ? selectedTextStyle.fontSize : width).rounded()))"
+            styleButton.hoverDetail = isText ? "Click to change" : "Scroll or click to change"
             styleButton.setAccessibilityValue(styleButton.hoverTitle)
         }
         undoButton?.isEnabled = canUndo
@@ -421,8 +423,7 @@ final class AnnotationToolbarView: NSView {
             onTextStyle?(TextStyle(fontName: selectedTextStyle.fontName, fontSize: textSizes[(index + 1) % textSizes.count], color: selectedColor, alignment: selectedTextStyle.alignment, lineSpacing: selectedTextStyle.lineSpacing))
         } else {
             let widths: [CGFloat] = [1, 3, 6, 10]
-            let index = widths.firstIndex(where: { abs($0 - selectedWidth) < 0.01 }) ?? 1
-            onWidth?(widths[(index + 1) % widths.count])
+            onWidth?(widths.first { $0 > selectedWidth + 0.01 } ?? widths[0])
         }
     }
 
@@ -444,6 +445,8 @@ final class ToolbarIconButton: NSButton {
     var symbolName: String? { didSet { if symbolName != oldValue { needsDisplay = true } } }
     var swatchColor: NSColor? { didSet { needsDisplay = true } }
     var iconColor: NSColor? { didSet { needsDisplay = true } }
+    /// A number drawn under a smaller symbol, so the current setting is always readable.
+    var valueText: String? { didSet { if valueText != oldValue { needsDisplay = true } } }
     var showsSelection = false
     var hoverTitle: String
     var hoverDetail: String?
@@ -526,12 +529,22 @@ final class ToolbarIconButton: NSButton {
 
         guard let symbolName else { return }
         let tint = (selected ? NSColor.white : (iconColor ?? NSColor(white: 0.94, alpha: 1))).withAlphaComponent(alpha)
-        let configuration = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        let configuration = NSImage.SymbolConfiguration(pointSize: valueText == nil ? 15 : 11, weight: .medium)
             .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
         guard let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
             .withSymbolConfiguration(configuration) else { return }
         let size = image.size
-        let rect = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+        var rect = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+        if let valueText {
+            let value = NSAttributedString(string: valueText, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
+                .foregroundColor: tint
+            ])
+            let textSize = value.size()
+            // NSButton is flipped: the symbol sits above the number.
+            rect.origin.y = isFlipped ? 4 : bounds.maxY - 4 - size.height
+            value.draw(at: CGPoint(x: bounds.midX - textSize.width / 2, y: isFlipped ? bounds.maxY - 2 - textSize.height : 2))
+        }
         image.draw(in: rect.integral, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 }

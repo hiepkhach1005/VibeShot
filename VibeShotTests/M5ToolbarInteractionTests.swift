@@ -96,6 +96,63 @@ struct M5ToolbarInteractionTests {
         #expect(!controller.overlayView.isTextEditing)
     }
 
+    @Test func cursorFollowsToolAndSelectionHit() {
+        #expect(OverlayCursor.hovering(tool: .select, hit: nil) == .crosshair)
+        #expect(OverlayCursor.hovering(tool: .select, hit: .outside) == .crosshair)
+        #expect(OverlayCursor.hovering(tool: .select, hit: .body) == .openHand)
+        #expect(OverlayCursor.dragging(tool: .select, hit: .body) == .closedHand)
+        for handle in SelectionHandle.allCases {
+            #expect(OverlayCursor.hovering(tool: .select, hit: .handle(handle)) == .resize(handle))
+            #expect(OverlayCursor.dragging(tool: .select, hit: .handle(handle)) == .resize(handle))
+            #expect(OverlayCursor.hovering(tool: .rectangle, hit: .handle(handle)) == .crosshair)
+        }
+        #expect(OverlayCursor.hovering(tool: .rectangle, hit: .outside) == .arrow)
+        #expect(OverlayCursor.hovering(tool: .text, hit: .body) == .text)
+    }
+
+    @MainActor @Test func resizeCursorIsHeldForTheWholeDrag() throws {
+        let controller = try #require(makeController())
+        controller.restoreSelection(DisplayLocalRect(CGRect(x: 50, y: 40, width: 60, height: 40)))
+        #expect(controller.overlayView.hoverCursor(at: CGPoint(x: 50, y: 40)) == .resize(.bottomLeft))
+        _ = controller.beginInteraction(at: CGPoint(x: 50, y: 40))
+        controller.updateInteraction(at: CGPoint(x: 20, y: 10))
+        #expect(controller.overlayView.dragCursor == .resize(.bottomLeft))
+        _ = controller.endInteraction(at: CGPoint(x: 20, y: 10))
+        #expect(controller.overlayView.dragCursor == nil)
+    }
+
+    @Test func scrollStepsAreWholePointsAndClamped() {
+        var scroll = StrokeWidthScroll()
+        #expect(scroll.steps(delta: 0.1, isPrecise: false) == 1)
+        #expect(scroll.steps(delta: -7, isPrecise: false) == -1)
+        #expect(scroll.steps(delta: 8, isPrecise: true) == 0)
+        #expect(scroll.steps(delta: 8, isPrecise: true) == 1)
+        #expect(scroll.steps(delta: -8, isPrecise: true) == 0)
+        #expect(StrokeWidthScroll.width(1, steppedBy: -1) == 1)
+        #expect(StrokeWidthScroll.width(40, steppedBy: 3) == 40)
+        #expect(StrokeWidthScroll.width(3, steppedBy: 2) == 5)
+    }
+
+    @MainActor @Test func scrollingChangesWidthOfTheShapeBeingDrawnAndReportsIt() throws {
+        let controller = try #require(makeController())
+        controller.selectAll()
+        controller.setTool(.rectangle)
+        controller.setWidth(3)
+        var reported: [CGFloat] = []
+        controller.onWidthChanged = { _, width in reported.append(width) }
+        _ = controller.beginInteraction(at: CGPoint(x: 20, y: 20))
+        controller.updateInteraction(at: CGPoint(x: 90, y: 70))
+        for _ in 0..<2 {
+            let raw = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+            controller.overlayView.scrollWheel(with: try #require(NSEvent(cgEvent: raw)))
+        }
+        _ = controller.endInteraction(at: CGPoint(x: 90, y: 70))
+        #expect(reported == [4, 5])
+        #expect(controller.annotationStack?.document.items.last?.style.width == 5)
+        let values = controller.overlayView.subviews.flatMap(\.subviews).compactMap { ($0 as? ToolbarIconButton)?.valueText }
+        #expect(values == ["5"])
+    }
+
     @MainActor
     private func makeController() -> CaptureOverlayWindowController? {
         guard let image = syntheticImage() else { return nil }

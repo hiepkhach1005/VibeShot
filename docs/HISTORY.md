@@ -227,3 +227,12 @@ has not been identified; this change fixes independently verified lockout paths.
   fell from 572 to 474 MB and memory held right after closing from 287 to 93 MB. Compression adds
   roughly 0.1-0.6 s to a full-screen Copy.
 - Rejected: `malloc_zone_pressure_relief` after a capture, because it released nothing.
+
+## 2026-12-11 — Pointer shapes and scroll-to-change stroke width
+
+- Finding: corner handles explicitly used the arrow pointer, and overlapping cursor rectangles ignored
+  the active tool and were suspended during drags.
+- Decision: the overlay sets `OverlayCursor` from a tracking area and holds one shape per drag. Corners
+  use the public diagonal cursor on macOS 15+ and a rotated horizontal cursor on macOS 14.
+- Decision: scrolling changes stroke width in 1 pt steps, physical up thickens regardless of natural
+  scrolling, and it restyles a shape in progress but never a finished one.

@@ -27,6 +27,12 @@ struct CaptureOverlayRenderer {
 final class CaptureOverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func becomeKey() {
+        super.becomeKey()
+        // The pointer may already be resting over the overlay when it appears.
+        (contentView as? CaptureOverlayView)?.refreshCursor()
+    }
 }
 
 /// The only key handling owned by the in-place editor is Return/Escape. All native editing
@@ -244,7 +250,6 @@ final class CaptureOverlayView: NSView {
         didSet {
             setNeedsRedraw()
             needsLayout = true
-            window?.invalidateCursorRects(for: self)
         }
     }
 
@@ -286,6 +291,10 @@ final class CaptureOverlayView: NSView {
     private let verticalToolbar: AnnotationToolbarView
     private let horizontalToolbar: AnnotationToolbarView
     private let textEditingSession = TextEditingSession()
+    private var pointerArea: NSTrackingArea?
+    private var strokeWidthScroll = StrokeWidthScroll()
+    /// Held for the duration of a drag; nil while hovering.
+    var dragCursor: OverlayCursor? { didSet { refreshCursor() } }
 
     init(
         frame frameRect: NSRect,
@@ -348,7 +357,6 @@ final class CaptureOverlayView: NSView {
         super.viewDidMoveToWindow()
         if window != nil {
             window?.makeFirstResponder(self)
-            window?.invalidateCursorRects(for: self)
         } else if textEditingSession.isActive {
             _ = textEditingSession.cancel()
         }
@@ -421,6 +429,7 @@ final class CaptureOverlayView: NSView {
         }
         refreshToolbarState()
         setNeedsRedraw()
+        refreshCursor()
     }
 
     func setEditorActionsEnabled(_ enabled: Bool, busy: Bool = false) {
@@ -460,25 +469,54 @@ final class CaptureOverlayView: NSView {
         horizontalToolbar.setState(tool: annotationTool, color: annotationColor, width: annotationWidth, canUndo: canUndo, canRedo: canRedo, textStyle: textStyle)
     }
 
-    override func resetCursorRects() {
-        discardCursorRects()
-        guard let selection = selectionController.selectionRect else {
-            addCursorRect(bounds, cursor: .crosshair)
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerArea { removeTrackingArea(pointerArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        pointerArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { refreshCursor() }
+    override func mouseMoved(with event: NSEvent) { refreshCursor() }
+    override func cursorUpdate(with event: NSEvent) { refreshCursor() }
+
+    /// Sets the pointer shape directly. Cursor rectangles cannot express this overlay: they
+    /// overlap, ignore the active tool, and are suspended during a drag.
+    func refreshCursor() {
+        if let dragCursor {
+            dragCursor.nsCursor.set()
             return
         }
-        let radius = handleSize
-        for handle in SelectionHandle.allCases {
-            let center = handleCenter(handle, in: selection)
-            let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-            let cursor: NSCursor
-            switch handle {
-            case .top, .bottom: cursor = .resizeUpDown
-            case .left, .right: cursor = .resizeLeftRight
-            case .topLeft, .topRight, .bottomRight, .bottomLeft: cursor = .arrow
-            }
-            addCursorRect(rect, cursor: cursor)
+        guard let window else { return }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard bounds.contains(point) else { return }
+        guard let cursor = hoverCursor(at: point) else { return }
+        cursor.nsCursor.set()
+    }
+
+    /// Nil over the text editor, which manages its own pointer.
+    func hoverCursor(at point: CGPoint) -> OverlayCursor? {
+        if let editor = textEditingSession.frame, editor.contains(point) { return nil }
+        for toolbar in [verticalToolbar, horizontalToolbar] where !toolbar.isHidden && toolbar.frame.contains(point) {
+            return .arrow
         }
-        addCursorRect(selection, cursor: .openHand)
+        let hit = selectionController.selectionRect.map { _ in selectionController.hitTest(point) }
+        return .hovering(tool: annotationTool, hit: hit)
+    }
+
+    /// Wheel up thickens and wheel down thins the stroke. Text keeps its own size control.
+    override func scrollWheel(with event: NSEvent) {
+        guard selectionController.selectionRect != nil, annotationTool != .text, event.momentumPhase.isEmpty else { return }
+        let delta = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
+        let steps = strokeWidthScroll.steps(delta: delta, isPrecise: event.hasPreciseScrollingDeltas)
+        let width = StrokeWidthScroll.width(annotationWidth, steppedBy: steps)
+        if steps != 0, width != annotationWidth { onWidthSelected?(width) }
     }
 
     override func mouseDown(with event: NSEvent) {

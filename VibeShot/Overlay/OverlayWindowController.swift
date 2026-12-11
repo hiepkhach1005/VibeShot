@@ -220,6 +220,7 @@ final class CaptureOverlayWindowController: NSWindowController {
             interactionMode = .annotation
             overlayView.crossDisplayHintVisible = false
             overlayView.setNeedsRedraw()
+            overlayView.dragCursor = .dragging(tool: annotationTool, hit: .body)
             return .body
         }
 
@@ -235,7 +236,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         interactionMode = .selection
         overlayView.crossDisplayHintVisible = false
         overlayView.setNeedsRedraw()
-        window?.invalidateCursorRects(for: overlayView)
+        overlayView.dragCursor = .dragging(tool: annotationTool, hit: hit)
         return hit
     }
 
@@ -264,7 +265,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         }
         overlayView.setNeedsRedraw()
         overlayView.needsLayout = true
-        window?.invalidateCursorRects(for: overlayView)
+        overlayView.refreshCursor()
     }
 
     @discardableResult
@@ -292,12 +293,13 @@ final class CaptureOverlayWindowController: NSWindowController {
             result = overlayView.selectionController.selection
         }
         interactionMode = nil
+        overlayView.dragCursor = nil
         selectionBeforeInteraction = nil
         overlayView.crossDisplayHintVisible = false
         overlayView.setNeedsRedraw()
         overlayView.needsLayout = true
         overlayView.refreshToolbarState()
-        window?.invalidateCursorRects(for: overlayView)
+        overlayView.refreshCursor()
         return result
     }
 
@@ -307,7 +309,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         ensureAnnotationDocument()
         overlayView.setNeedsRedraw()
         overlayView.needsLayout = true
-        window?.invalidateCursorRects(for: overlayView)
+        overlayView.refreshCursor()
         if let selection, selection != previous { onCompletedSelectionChange?(self, selection) }
     }
 
@@ -328,7 +330,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         overlayView.crossDisplayHintVisible = false
         overlayView.setNeedsRedraw()
         overlayView.needsLayout = true
-        window?.invalidateCursorRects(for: overlayView)
+        overlayView.refreshCursor()
     }
 
     func setTool(_ tool: AnnotationTool) {
@@ -350,6 +352,11 @@ final class CaptureOverlayWindowController: NSWindowController {
 
     func setWidth(_ width: CGFloat) {
         annotationWidth = AnnotationStyle(color: annotationColor, width: width).width
+        if gestureReducer?.isActive == true {
+            // Scrolling mid-drag restyles the shape being drawn.
+            gestureReducer?.restyle(currentStyle)
+            annotationStack?.setTransient(gestureReducer?.transient)
+        }
         overlayView.setAnnotationState(tool: annotationTool, color: annotationColor, width: annotationWidth, textStyle: textStyle)
     }
 
@@ -389,6 +396,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         gestureReducer = nil
         annotationStack?.clearTransient()
         interactionMode = nil
+        overlayView.dragCursor = nil
         overlayView.setNeedsRedraw()
         overlayView.refreshToolbarState()
         return true
@@ -401,6 +409,7 @@ final class CaptureOverlayWindowController: NSWindowController {
         gestureReducer?.cancel()
         gestureReducer = nil
         interactionMode = nil
+        overlayView.dragCursor = nil
         annotationStack = nil
         overlayView.annotationStack = nil
     }

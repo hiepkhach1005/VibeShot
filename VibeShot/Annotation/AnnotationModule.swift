@@ -996,6 +996,17 @@ struct AnnotationGestureReducer: Equatable, Sendable {
         transient = nil
     }
 
+    /// Applies a new style to the gesture in progress, if any.
+    mutating func restyle(_ style: AnnotationStyle) {
+        switch active {
+        case let .pen(tool, _, points): active = .pen(tool: tool, style: style, points: points)
+        case let .segment(tool, _, start, end): active = .segment(tool: tool, style: style, start: start, end: end)
+        case let .rectangle(_, start, end): active = .rectangle(style: style, start: start, end: end)
+        case nil: return
+        }
+        transient = makeItem()
+    }
+
     private func makeItem() -> AnnotationItem? {
         guard let active else { return nil }
         switch active {
