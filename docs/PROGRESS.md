@@ -4,6 +4,8 @@ Last updated: 2026-12-11
 
 ## Current phase
 
+Version 1.2 (build 3) is prepared as an ad-hoc signed, non-notarized GitHub release.
+
 The quality/region/clipboard follow-up is implemented and under verification. Repeated Copy now
 replaces the stale first clipboard image; Copy and Save both use the selected output format and the
 selected Image Quality, which works for PNG, JPEG, HEIC, and BMP; Remember Last Region is an

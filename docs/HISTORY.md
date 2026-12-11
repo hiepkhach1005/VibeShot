@@ -236,3 +236,10 @@ has not been identified; this change fixes independently verified lockout paths.
   use the public diagonal cursor on macOS 15+ and a rotated horizontal cursor on macOS 14.
 - Decision: scrolling changes stroke width in 1 pt steps, physical up thickens regardless of natural
   scrolling, and it restyles a shape in progress but never a finished one.
+
+## 2026-12-11 — Version 1.2 public build
+
+- Decision: version 1.2 (build 3) ships as a universal, ad-hoc signed, hardened-runtime zip on GitHub
+  Releases, like v1.1.0. It is not notarized because no Developer ID identity is available.
+- Reason: an Apple Development signature embeds the developer's account email in the app, so it is used
+  only for local installs through `scripts/run-local.sh`, never for public downloads.
