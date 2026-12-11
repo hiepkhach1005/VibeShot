@@ -215,6 +215,13 @@ struct M6ExportTests {
         #expect(try coordinator.save(input: input).url?.lastPathComponent == CollisionSafeFileName(date: time).baseName + ".png")
     }
 
+    @Test func clipboardTIFFIsCompressedAndLossless() throws {
+        let source = try #require(syntheticImage(width: 400, height: 300))
+        let tiff = try ImageIOEncoder().encodeTIFF(source)
+        #expect(tiff.count < 400 * 300 * 4 / 10)
+        #expect(try rgba(decode(tiff, expecting: UTType.tiff.identifier)) == rgba(source))
+    }
+
     /// The live overlay is layer-composited; it must still look like the shared bitmap renderer.
     @MainActor @Test func overlayLayersMatchBitmapRenderer() throws {
         let source = try photoLikeImage()
@@ -252,7 +259,7 @@ struct M6ExportTests {
         return try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
     }
 
-    private func rgba(_ image: CGImage) throws -> [UInt8] { try OpaquePixels(image).bytes }
+    private func rgba(_ image: CGImage) throws -> [UInt8] { try Array(OpaquePixels(image).bytes) }
 
     private func meanError(_ lhs: [UInt8], _ rhs: [UInt8]) -> Double {
         var total = 0
@@ -276,7 +283,7 @@ struct M6ExportTests {
             }
         }
         var pixels = try OpaquePixels(#require(syntheticImage(width: width, height: height)))
-        pixels.bytes = bytes
+        pixels.bytes = Data(bytes)
         return try pixels.makeImage()
     }
 

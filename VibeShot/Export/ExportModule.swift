@@ -319,15 +319,16 @@ struct ImageIOEncoder: ImageEncoding, Sendable {
         }
         let imageToEncode: CGImage
         if let reduction = policy.colorReduction {
-            let pixels = try OpaquePixels(image)
+            var pixels = try OpaquePixels(image)
             switch (policy.format, reduction) {
             case (.bmp, .channelStep): return ReducedBMPWriter.encode(pixels)
             case let (.bmp, .palette(colors)): return ReducedBMPWriter.encode(IndexedPixels(pixels, maxColors: colors))
             case let (_, .channelStep(step)):
                 // Rounding can defeat PNG's filters on noisy content. When it does not pay off, the
                 // lossless encoding is both smaller and better.
-                let reduced = try write(pixels.roundingChannels(toMultipleOf: step).makeImage(), policy: policy)
-                let lossless = try write(image, policy: policy)
+                pixels.roundChannels(toMultipleOf: step)
+                let reduced = try autoreleasepool { try write(pixels.makeImage(), policy: policy) }
+                let lossless = try autoreleasepool { try write(image, policy: policy) }
                 return reduced.count < lossless.count ? reduced : lossless
             case let (_, .palette(colors)): imageToEncode = try IndexedPixels(pixels, maxColors: colors).makeImage()
             }
@@ -373,7 +374,9 @@ struct ImageIOEncoder: ImageEncoding, Sendable {
         guard let destination = CGImageDestinationCreateWithData(data, UTType.tiff.identifier as CFString, 1, nil) else {
             throw ImageEncodingError.destinationUnavailable(UTType.tiff.identifier)
         }
-        CGImageDestinationAddImage(destination, image, nil)
+        // Uncompressed, one 6K capture is about 100 MB here and again on the pasteboard.
+        let properties = [kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: NSBitmapImageRep.TIFFCompression.lzw.rawValue]]
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw ImageEncodingError.finalizeFailed }
         return data as Data
     }
@@ -402,11 +405,12 @@ struct ClipboardRepresentations: Equatable, Sendable {
 extension ImageEncoding {
     func clipboardRepresentations(of image: CGImage, policy: ImageEncoderPolicy) throws -> ClipboardRepresentations {
         do {
-            let data = try encode(image, policy: policy)
+            // Image I/O autoreleases full-size intermediates; drain them between the two encodings.
+            let data = try autoreleasepool { try encode(image, policy: policy) }
             try Task.checkCancellation()
             // Receiving apps often prefer TIFF. Build it from the encoded result so the selected
             // quality is what gets pasted, whichever representation the app reads.
-            let tiff = try encodeTIFF(policy.isLossy ? Self.decode(data) : image)
+            let tiff = try autoreleasepool { try encodeTIFF(policy.isLossy ? Self.decode(data) : image) }
             try Task.checkCancellation()
             return ClipboardRepresentations(format: policy.format, imageData: data, tiff: tiff)
         } catch is CancellationError {
@@ -420,7 +424,8 @@ extension ImageEncoding {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { throw ImageEncodingError.finalizeFailed }
-        // Expands palette images, which not every TIFF reader supports.
+        guard image.colorSpace?.model == .indexed else { return image }
+        // Expand palette images, which not every TIFF reader supports.
         return try OpaqueImagePreparer.whiteBackground(image)
     }
 }

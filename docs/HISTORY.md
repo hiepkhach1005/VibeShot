@@ -217,3 +217,13 @@ has not been identified; this change fixes independently verified lockout paths.
   chrome and vectors. An isolated benchmark's first draw fell from about 500 ms to about 22 ms.
 - Fix: save names used the coordinator's creation time, so every file carried the app launch time.
   The name now uses the time of each save.
+
+## 2026-12-11 — Lower memory use while copying
+
+- Finding: the app idles at about 14 MB. Copying a full 6720x3780 capture peaked near 580 MB, and
+  freed buffers stayed with the allocator for about 45 seconds. No overlay objects leaked.
+- Decision: the clipboard TIFF is LZW-compressed, large intermediates drain between encodings, and
+  color reduction works on one pixel buffer. In an isolated benchmark of a PNG 100% copy, the peak
+  fell from 572 to 474 MB and memory held right after closing from 287 to 93 MB. Compression adds
+  roughly 0.1-0.6 s to a full-screen Copy.
+- Rejected: `malloc_zone_pressure_relief` after a capture, because it released nothing.

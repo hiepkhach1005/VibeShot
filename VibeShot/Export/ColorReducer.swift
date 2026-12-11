@@ -30,13 +30,14 @@ enum ColorReduction: Equatable, Sendable {
 struct OpaquePixels {
     let width: Int
     let height: Int
-    var bytes: [UInt8]
+    /// `Data` so an image can be created without copying; a 6K display is about 100 MB.
+    var bytes: Data
 
     /// Display captures are opaque; any alpha is flattened against white.
     init(_ image: CGImage) throws {
         width = image.width
         height = image.height
-        bytes = [UInt8](repeating: 255, count: image.width * image.height * 4)
+        bytes = Data(count: image.width * image.height * 4)
         let size = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(
@@ -59,18 +60,16 @@ struct OpaquePixels {
 
     static var colorSpace: CGColorSpace { CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB() }
 
-    func roundingChannels(toMultipleOf step: Int) -> OpaquePixels {
+    mutating func roundChannels(toMultipleOf step: Int) {
         // Clamping to 255 keeps pure white exact; black already is.
         let table = (0...255).map { UInt8(min(($0 + step / 2) / step * step, 255)) }
-        var result = self
-        result.bytes.withUnsafeMutableBufferPointer { pixels in
+        bytes.withUnsafeMutableBytes { pixels in
             for index in pixels.indices { pixels[index] = table[Int(pixels[index])] }
         }
-        return result
     }
 
     func makeImage() throws -> CGImage {
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+        guard let provider = CGDataProvider(data: bytes as CFData),
               let image = CGImage(
                 width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
                 space: Self.colorSpace, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
@@ -94,7 +93,7 @@ struct IndexedPixels {
     init(_ source: OpaquePixels, maxColors: Int) {
         var counts = [Int](repeating: 0, count: 1 << 18)
         var sums = [Int](repeating: 0, count: 3 << 18)
-        source.bytes.withUnsafeBufferPointer { pixels in
+        source.bytes.withUnsafeBytes { pixels in
             for offset in stride(from: 0, to: pixels.count, by: 4) {
                 let red = Int(pixels[offset]), green = Int(pixels[offset + 1]), blue = Int(pixels[offset + 2])
                 let key = Self.key(red, green, blue)
@@ -128,7 +127,7 @@ struct IndexedPixels {
             for cell in box.cells { lookup[cell.key] = UInt8(index) }
         }
         var indices = [UInt8](repeating: 0, count: source.width * source.height)
-        source.bytes.withUnsafeBufferPointer { pixels in
+        source.bytes.withUnsafeBytes { pixels in
             for pixel in indices.indices {
                 let offset = pixel * 4
                 indices[pixel] = lookup[Self.key(Int(pixels[offset]), Int(pixels[offset + 1]), Int(pixels[offset + 2]))]
@@ -198,14 +197,16 @@ enum ReducedBMPWriter {
         var table = Data()
         for mask in masks { table.appendLittleEndian(mask) }
         return file(width: pixels.width, height: pixels.height, bitsPerPixel: 16, compression: 3, colorCount: 0, table: table) { row, line in
-            for x in 0..<pixels.width {
-                let offset = (row * pixels.width + x) * 4
-                let red = (Int(pixels.bytes[offset]) * 31 + 127) / 255
-                let green = (Int(pixels.bytes[offset + 1]) * 63 + 127) / 255
-                let blue = (Int(pixels.bytes[offset + 2]) * 31 + 127) / 255
-                let value = red << 11 | green << 5 | blue
-                line[x * 2] = UInt8(value & 0xFF)
-                line[x * 2 + 1] = UInt8(value >> 8)
+            pixels.bytes.withUnsafeBytes { bytes in
+                for x in 0..<pixels.width {
+                    let offset = (row * pixels.width + x) * 4
+                    let red = (Int(bytes[offset]) * 31 + 127) / 255
+                    let green = (Int(bytes[offset + 1]) * 63 + 127) / 255
+                    let blue = (Int(bytes[offset + 2]) * 31 + 127) / 255
+                    let value = red << 11 | green << 5 | blue
+                    line[x * 2] = UInt8(value & 0xFF)
+                    line[x * 2 + 1] = UInt8(value >> 8)
+                }
             }
         }
     }
